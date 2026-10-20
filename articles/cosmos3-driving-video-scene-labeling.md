@@ -1032,6 +1032,110 @@ SuperのF1は追加GPU requestなしで74.5から76.2へ改善した。CAN や G
 以上から、時系列シーンラベリングでは、frame数やPrompt長を一律に増やすより、明示的な判定手順、用途に応じたmodel routing、対象タグに限定した構造化証拠が有効である。
 残る低Recallタグには、lane geometry、対象track、高解像度crop、独立校正されたタグ別decisionを組み合わせ、矛盾候補だけを再判定する設計が必要である。
 
+## 14. 追記：Qwen-Drive-1.0-4Bとの比較
+
+本節は2026年10月20日に追記した。
+Qwenチームが2026年8月に公開した自動運転向けVLMである[Qwen-Drive-1.0-4B](https://huggingface.co/Qwen/Qwen-Drive-1.0-4B)を、Cosmos 3と同じ条件で評価した。
+Qwen-DriveはQwen3.5-4Bに軌跡予測とBEV認識のheadを加えたモデルであり、今回はシーンラベリングに必要なVLM本体だけを使った。
+
+### 14.1 評価条件
+
+Evaluation 875 clips、13タグの定義、Reasoned Prompt、Ground Truth、評価指標は本文と同一である。
+入力動画も、本文でCosmos 3に与えたものと同じframe選択とtimestamp manifestを使った。
+推論は本文と同じEKSクラスタ上のvLLM 0.32で行った。
+
+GPUはg5.2xlarge（A10G 24GB）である。
+本文で使ったg6e.2xlargeはus-west-2で容量を確保できなかったため、以下の費用はGPUの違いを含む参考値として扱う。
+
+vLLMのQwen3-VL系の前処理は動画を2 FPSへ再samplingするため、24枚を4 FPSで並べた本文の動画をそのまま渡すと12枚しかモデルに届かない。
+そこで、同じ24枚を2 FPSで並べ直した動画を主条件とした。
+12枚のまま入力した場合のF1は73.8%で、24枚の74.7%より0.9 points低かった。
+
+### 14.2 全体の結果
+
+| Model / Sampling | Precision | Recall | F1 | MCC | 走行動画1時間当たりの推論費用 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cosmos 3 Nano / Uniform 24枚 | 73.4% | 65.9% | 69.4% | 0.606 | USD 0.31 |
+| Cosmos 3 Super / Adaptive 24枚 | 81.9% | 68.3% | 74.5% | 0.678 | USD 6.07 |
+| Qwen-Drive 4B / Uniform 24枚 | 90.0% | 63.9% | 74.7% | 0.700 | USD 0.67 |
+| Qwen-Drive 4B / Adaptive 24枚 | 89.6% | 64.0% | 74.7% | 0.699 | USD 0.79 |
+
+4BのQwen-Driveは、64BのCosmos 3 Superと同等のF1を示した。
+Uniform 24枚でのSuperとの差は+0.2 pointsで、95%信頼区間は-1.1から+1.6 pointsだった。
+Superと同じAdaptive 24枚の動画を与えた場合も、差の95%信頼区間は-0.6から+1.1 pointsで0を跨いだ。
+Nano Uniformに対しては+5.3 pointsで、95%信頼区間は+3.9から+6.8 pointsだった。
+
+Qwen-Driveの特徴は、Precisionが高くRecallが低い点にある。
+Superと比べてPrecisionは8.1 points高く、Recallは4.4 points低い。
+SuperがNanoを主にFalse Positiveの抑制で上回ったのと同じ方向の差が、より強く表れている。
+
+本文で固定したVO priorを再調整せずに適用すると、Qwen-DriveのF1は77.3%になった。
+Superに同じVO priorを適用した76.2%との差は+1.1 pointsで、95%信頼区間は-0.2から+2.5 pointsだった。
+
+### 14.3 ラベルごとの変化
+
+| タグ | GT positive | Nano Uniform | Super Adaptive | Qwen-Drive Uniform |
+| --- | ---: | ---: | ---: | ---: |
+| 自車走行 | 701 | 94.7 | 93.4 | 91.9 |
+| 自車停止 | 264 | 90.0 | 90.7 | 88.4 |
+| 自車左折 | 61 | 27.8 | 59.8 | 32.7 |
+| 自車右折 | 59 | 56.5 | 55.8 | 37.1 |
+| 車線変更 | 20 | 12.5 | 15.0 | 0.0 |
+| 車両制動 | 152 | 59.9 | 56.1 | 63.0 |
+| 停止車両 | 272 | 53.5 | 44.9 | 37.7 |
+| 歩行者横断待ち | 123 | 26.1 | 28.3 | 16.1 |
+| 歩行者横断 | 205 | 46.6 | 48.2 | 51.1 |
+| 自転車存在 | 432 | 69.2 | 83.1 | 86.1 |
+| 二輪車存在 | 34 | 78.7 | 80.0 | 73.5 |
+| 対象信号赤 | 226 | 77.6 | 83.3 | 82.6 |
+| 対象信号青 | 163 | 64.2 | 73.6 | 74.9 |
+
+数値はタグ別F1（%）である。
+
+自転車、信号、車両制動、歩行者横断はSuperと同等以上だった。
+視覚的に明瞭な対象と状態は、4Bのモデルでも安定して判定できている。
+
+一方、自車の右左折はSuperより大きく低く、本文で低Recallだった車線変更、停止車両、歩行者横断待ちの3タグはCosmos 3より悪化した。
+原因はpositiveをほとんど出さないことにある。
+歩行者横断待ちはGT positive 123件に対してpositive予測が14件しかなく、Precision 78.6%、Recall 8.9%だった。
+車線変更のpositive予測は2件で、どちらも誤りだった。
+
+### 14.4 弱い3タグを1タグずつ判定する
+
+RQ6では、13タグを同時に判定させること自体が見逃しの一因である可能性を示した。
+そこで、本文で低かった3タグだけを、同じ動画と同じReasoned Promptで1タグずつ別requestとして判定し直した。
+閾値やPromptはEvaluationを見て調整していない。
+
+| タグ | Super Adaptive | Qwen-Drive 13タグ同時 | Qwen-Drive 1タグずつ | Superとの差の95%信頼区間 |
+| --- | ---: | ---: | ---: | ---: |
+| 車線変更 | 15.0 | 0.0 | 15.4 | -12.6から+17.6 |
+| 停止車両 | 44.9 | 37.7 | 53.9 | +1.3から+15.1 |
+| 歩行者横断待ち | 28.3 | 16.1 | 43.8 | +0.1から+27.2 |
+
+1タグずつ判定すると、停止車両と歩行者横断待ちはSuperを上回った。
+歩行者横断待ちはNanoの26.1%も上回った。
+車線変更はSuperと同水準にとどまり、改善は確認できなかった。
+
+この改善はRecallとPrecisionの交換による。
+停止車両のRecallは25.4%から61.4%へ上がり、Precisionは73.4%から48.0%へ下がった。
+歩行者横断待ちもRecallが8.9%から52.8%へ上がり、Precisionは78.6%から37.4%へ下がった。
+全体のF1は74.3%で、Superと同等のままである。
+費用は3タグ分のrequestが増えるため、走行動画1時間当たりUSD 2.09になる。
+
+Qwen-Driveの思考モードも試した。
+停止車両は49.1%、歩行者横断待ちは36.2%まで上がったが、875 clips中84 clipsで推論過程が4,096 tokensの上限に達して答えを返さず、全体のF1は72.6%に下がった。
+
+### 14.5 追記の結論
+
+Qwen-Drive-1.0-4Bは、本文と同じ条件でCosmos 3 Superと同等のF1を、約9分の1の定常GPU費用で示した。
+ただし、改善はPrecision側に偏っており、本文で課題とした低Recallのタグは13タグ同時判定のままでは悪化した。
+弱いタグだけを1タグずつ判定し直すと、停止車両と歩行者横断待ちはCosmos 3を上回った。
+車線変更は、モデルを替えても判定方法を替えても15%前後から改善しなかった。
+lane geometryのような構造化証拠が必要だという本文の結論は、Qwen-Driveでも変わらない。
+
+なお、3タグの選択には本文のEvaluationの誤り分析を使っている。
+1タグずつの判定を一般的な改善として主張するには、Developmentで手順を固定し、新しいholdoutで確かめる必要がある。
+
 ## 参考文献
 
 - G. Singh et al., [ROAD: The ROad event Awareness Dataset for Autonomous Driving](https://doi.org/10.1109/TPAMI.2022.3150906), IEEE TPAMI, 2022.
@@ -1039,6 +1143,7 @@ SuperのF1は追加GPU requestなしで74.5から76.2へ改善した。CAN や G
 - OPR Project, [OxfordRobotCar OpenPlaceRecognition](https://huggingface.co/datasets/OPR-Project/OxfordRobotCar_OpenPlaceRecognition), CC BY-NC-SA 4.0, accessed Aug. 9, 2026.
 - OpenStreetMap contributors, [OpenStreetMap copyright and license](https://www.openstreetmap.org/copyright), Open Data Commons Open Database License, fixed snapshot accessed Aug. 9, 2026.
 - NVIDIA et al., [Cosmos 3: Omnimodal World Models for Physical AI](https://arxiv.org/abs/2606.02800), 2026.
+- X. Zhou et al., [Qwen-Drive-1.0: An Initial Step towards a Vision-Language Foundation Model for Autonomous Driving](https://arxiv.org/abs/2609.00111), 2026.
 - W. Kwon et al., [Efficient Memory Management for Large Language Model Serving with PagedAttention](https://arxiv.org/abs/2309.06180), SOSP, 2023.
 - J. Lin et al., [Exploring Diversity-based Active Learning for 3D Object Detection in Autonomous Driving](https://doi.org/10.1109/TITS.2024.3386911), IEEE T-ITS, 2024.
 - J. Z. Bengar et al., [Temporal Coherence for Active Learning in Videos](https://openaccess.thecvf.com/content_ICCVW_2019/html/CVRSUAD/Bengar_Temporal_Coherence_for_Active_Learning_in_Videos_ICCVW_2019_paper.html), ICCV Workshops, 2019.
